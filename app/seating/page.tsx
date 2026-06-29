@@ -1,0 +1,45 @@
+"use client";
+
+import { useState } from "react";
+import AppShell from "@/components/AppShell";
+import { usePlan } from "@/features/plan/queries";
+import { SEATING_LAYOUTS } from "@/lib/seatingConstants";
+import SeatingPlanner from "@/features/seating/SeatingPlanner";
+import type { SeatingLayoutType } from "@/lib/types";
+
+export default function SeatingPage() {
+  const { data: plan } = usePlan();
+  const [layoutType, setLayoutType] = useState<SeatingLayoutType>("reception");
+
+  return (
+    <AppShell title="Seating chart" wide>
+      {plan && (
+        <div className="space-y-6">
+          <div className="border-b border-stone-200">
+            <nav className="-mb-px flex gap-6" aria-label="Seating layouts">
+              {SEATING_LAYOUTS.map((layout) => (
+                <button
+                  key={layout.type}
+                  type="button"
+                  onClick={() => setLayoutType(layout.type)}
+                  className={`cursor-pointer border-b-2 pb-3 text-sm font-medium transition-colors ${
+                    layoutType === layout.type
+                      ? "border-rose-500 text-rose-700"
+                      : "border-transparent text-stone-500 hover:border-stone-300 hover:text-stone-700"
+                  }`}
+                >
+                  {layout.label}
+                </button>
+              ))}
+            </nav>
+            <p className="pb-4 pt-2 text-sm text-stone-500">
+              {SEATING_LAYOUTS.find((layout) => layout.type === layoutType)?.description}
+            </p>
+          </div>
+
+          <SeatingPlanner key={layoutType} planId={plan.id} layoutType={layoutType} />
+        </div>
+      )}
+    </AppShell>
+  );
+}
