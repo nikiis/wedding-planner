@@ -1,4 +1,5 @@
 import { db, ensureDbReady } from "./db/index";
+import { generateId } from "./helpers";
 import type {
   Bridesmaid,
   Budget,
@@ -7,12 +8,15 @@ import type {
   Guest,
   MenuItem,
   SeatAssignment,
+  SeatingRoom,
   SeatingTable,
   VenuePreference,
   WeddingDate,
   WeddingPlan,
   WeddingTask,
   ItineraryEvent,
+  DecorationItem,
+  DecorationImage,
 } from "./types";
 
 export const SNAPSHOT_VERSION = 1;
@@ -29,11 +33,14 @@ export interface PlanSnapshotV1 {
   venue: VenuePreference | null;
   tasks: WeddingTask[];
   bridesmaids: Bridesmaid[];
+  seatingRooms?: SeatingRoom[];
   seatingTables: SeatingTable[];
   seatAssignments: SeatAssignment[];
   cateringMenu: CateringMenu | null;
   menuItems: MenuItem[];
   itineraryEvents: ItineraryEvent[];
+  decorationItems?: DecorationItem[];
+  decorationImages?: DecorationImage[];
 }
 
 export type ImportMode = "replace" | "merge";
@@ -42,6 +49,40 @@ function isPlanSnapshotV1(value: unknown): value is PlanSnapshotV1 {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   return record.snapshotVersion === SNAPSHOT_VERSION && typeof record.planId === "string";
+}
+
+/** Older backups may lack seatingRooms — synthesize a Main room for orphan reception tables. */
+function withNormalizedSeatingRooms(snapshot: PlanSnapshotV1): PlanSnapshotV1 {
+  const existingRooms = snapshot.seatingRooms ?? [];
+  if (existingRooms.length > 0) {
+    return { ...snapshot, seatingRooms: existingRooms };
+  }
+
+  const receptionTables = snapshot.seatingTables.filter(
+    (table) => (table.layout_type ?? "reception") === "reception",
+  );
+  if (receptionTables.length === 0) {
+    return { ...snapshot, seatingRooms: [] };
+  }
+
+  const roomId = generateId();
+  const room: SeatingRoom = {
+    id: roomId,
+    plan_id: snapshot.planId,
+    layout_type: "reception",
+    name: "Main room",
+    sort_order: 0,
+  };
+
+  return {
+    ...snapshot,
+    seatingRooms: [room],
+    seatingTables: snapshot.seatingTables.map((table) =>
+      (table.layout_type ?? "reception") === "reception" && !table.room_id
+        ? { ...table, room_id: roomId }
+        : table,
+    ),
+  };
 }
 
 export async function exportPlanSnapshot(planId: string): Promise<PlanSnapshotV1> {
@@ -58,11 +99,14 @@ export async function exportPlanSnapshot(planId: string): Promise<PlanSnapshotV1
     venue,
     tasks,
     bridesmaids,
+    seatingRooms,
     seatingTables,
     seatAssignments,
     cateringMenu,
     menuItems,
     itineraryEvents,
+    decorationItems,
+    decorationImages,
   ] = await Promise.all([
     db.weddingDates.where("plan_id").equals(planId).first(),
     db.budgets.where("plan_id").equals(planId).first(),
@@ -71,11 +115,14 @@ export async function exportPlanSnapshot(planId: string): Promise<PlanSnapshotV1
     db.venuePreferences.where("plan_id").equals(planId).first(),
     db.tasks.where("plan_id").equals(planId).sortBy("sort_order"),
     db.bridesmaids.where("plan_id").equals(planId).sortBy("sort_order"),
+    db.seatingRooms.where("plan_id").equals(planId).sortBy("sort_order"),
     db.seatingTables.where("plan_id").equals(planId).toArray(),
     db.seatAssignments.where("plan_id").equals(planId).toArray(),
     db.cateringMenus.where("plan_id").equals(planId).first(),
     db.menuItems.where("plan_id").equals(planId).sortBy("sort_order"),
     db.itineraryEvents.where("plan_id").equals(planId).sortBy("sort_order"),
+    db.decorationItems.where("plan_id").equals(planId).toArray(),
+    db.decorationImages.where("plan_id").equals(planId).toArray(),
   ]);
 
   return {
@@ -90,11 +137,14 @@ export async function exportPlanSnapshot(planId: string): Promise<PlanSnapshotV1
     venue: venue ?? null,
     tasks,
     bridesmaids,
+    seatingRooms,
     seatingTables,
     seatAssignments,
     cateringMenu: cateringMenu ?? null,
     menuItems,
     itineraryEvents,
+    decorationItems,
+    decorationImages,
   };
 }
 
@@ -103,7 +153,7 @@ export function parsePlanSnapshot(json: string): PlanSnapshotV1 {
   if (!isPlanSnapshotV1(parsed)) {
     throw new Error("Invalid backup file format");
   }
-  return parsed;
+  return withNormalizedSeatingRooms(parsed);
 }
 
 export function downloadPlanSnapshot(snapshot: PlanSnapshotV1, filename?: string): void {
@@ -131,11 +181,14 @@ async function clearAllTables(): Promise<void> {
       db.venuePreferences,
       db.tasks,
       db.bridesmaids,
+      db.seatingRooms,
       db.seatingTables,
       db.seatAssignments,
       db.cateringMenus,
       db.menuItems,
       db.itineraryEvents,
+      db.decorationItems,
+      db.decorationImages,
     ],
     async () => {
       await Promise.all([
@@ -147,17 +200,22 @@ async function clearAllTables(): Promise<void> {
         db.venuePreferences.clear(),
         db.tasks.clear(),
         db.bridesmaids.clear(),
+        db.seatingRooms.clear(),
         db.seatingTables.clear(),
         db.seatAssignments.clear(),
         db.cateringMenus.clear(),
         db.menuItems.clear(),
         db.itineraryEvents.clear(),
+        db.decorationItems.clear(),
+        db.decorationImages.clear(),
       ]);
     },
   );
 }
 
 async function writeSnapshot(snapshot: PlanSnapshotV1): Promise<string> {
+  const normalized = withNormalizedSeatingRooms(snapshot);
+
   await db.transaction(
     "rw",
     [
@@ -169,30 +227,36 @@ async function writeSnapshot(snapshot: PlanSnapshotV1): Promise<string> {
       db.venuePreferences,
       db.tasks,
       db.bridesmaids,
+      db.seatingRooms,
       db.seatingTables,
       db.seatAssignments,
       db.cateringMenus,
       db.menuItems,
       db.itineraryEvents,
+      db.decorationItems,
+      db.decorationImages,
     ],
     async () => {
-      await db.plans.put(snapshot.plan);
-      if (snapshot.weddingDate) await db.weddingDates.put(snapshot.weddingDate);
-      if (snapshot.budget) await db.budgets.put(snapshot.budget);
-      if (snapshot.budgetLineItems.length) await db.budgetLineItems.bulkPut(snapshot.budgetLineItems);
-      if (snapshot.guests.length) await db.guests.bulkPut(snapshot.guests);
-      if (snapshot.venue) await db.venuePreferences.put(snapshot.venue);
-      if (snapshot.tasks.length) await db.tasks.bulkPut(snapshot.tasks);
-      if (snapshot.bridesmaids.length) await db.bridesmaids.bulkPut(snapshot.bridesmaids);
-      if (snapshot.seatingTables.length) await db.seatingTables.bulkPut(snapshot.seatingTables);
-      if (snapshot.seatAssignments.length) await db.seatAssignments.bulkPut(snapshot.seatAssignments);
-      if (snapshot.cateringMenu) await db.cateringMenus.put(snapshot.cateringMenu);
-      if (snapshot.menuItems.length) await db.menuItems.bulkPut(snapshot.menuItems);
-      if (snapshot.itineraryEvents?.length) await db.itineraryEvents.bulkPut(snapshot.itineraryEvents);
+      await db.plans.put(normalized.plan);
+      if (normalized.weddingDate) await db.weddingDates.put(normalized.weddingDate);
+      if (normalized.budget) await db.budgets.put(normalized.budget);
+      if (normalized.budgetLineItems.length) await db.budgetLineItems.bulkPut(normalized.budgetLineItems);
+      if (normalized.guests.length) await db.guests.bulkPut(normalized.guests);
+      if (normalized.venue) await db.venuePreferences.put(normalized.venue);
+      if (normalized.tasks.length) await db.tasks.bulkPut(normalized.tasks);
+      if (normalized.bridesmaids.length) await db.bridesmaids.bulkPut(normalized.bridesmaids);
+      if (normalized.seatingRooms?.length) await db.seatingRooms.bulkPut(normalized.seatingRooms);
+      if (normalized.seatingTables.length) await db.seatingTables.bulkPut(normalized.seatingTables);
+      if (normalized.seatAssignments.length) await db.seatAssignments.bulkPut(normalized.seatAssignments);
+      if (normalized.cateringMenu) await db.cateringMenus.put(normalized.cateringMenu);
+      if (normalized.menuItems.length) await db.menuItems.bulkPut(normalized.menuItems);
+      if (normalized.itineraryEvents?.length) await db.itineraryEvents.bulkPut(normalized.itineraryEvents);
+      if (normalized.decorationItems?.length) await db.decorationItems.bulkPut(normalized.decorationItems);
+      if (normalized.decorationImages?.length) await db.decorationImages.bulkPut(normalized.decorationImages);
     },
   );
 
-  return snapshot.plan.id;
+  return normalized.plan.id;
 }
 
 export async function importPlanSnapshot(snapshot: PlanSnapshotV1, mode: ImportMode = "replace"): Promise<string> {

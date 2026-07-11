@@ -123,10 +123,21 @@ export interface ItineraryEvent {
   sort_order: number;
 }
 
+/** Named floor plan under reception (e.g. Main room, Barn). Ceremony does not use rooms. */
+export interface SeatingRoom {
+  id: string;
+  plan_id: string;
+  layout_type: "reception";
+  name: string;
+  sort_order: number;
+}
+
 export interface SeatingTable {
   id: string;
   plan_id: string;
   layout_type: SeatingLayoutType;
+  /** Required for reception tables; null/undefined for ceremony seats. */
+  room_id?: string | null;
   label: string;
   x: number;
   y: number;
@@ -149,6 +160,30 @@ export interface SeatAssignment {
 export interface SeatingLayout {
   tables: SeatingTable[];
   assignments: SeatAssignment[];
+}
+
+/** Nested decoration to-do item (tree via parent_id). */
+export interface DecorationItem {
+  id: string;
+  plan_id: string;
+  parent_id: string | null;
+  title: string;
+  done: boolean;
+  /** Markdown notes for this item. */
+  notes_md: string;
+  sort_order: number;
+  created_at: string;
+}
+
+/** Photo attached to a decoration item (stored as compressed data URL). */
+export interface DecorationImage {
+  id: string;
+  plan_id: string;
+  item_id: string;
+  data_url: string;
+  caption?: string;
+  sort_order: number;
+  created_at: string;
 }
 
 export interface DateRangeResult {

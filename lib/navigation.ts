@@ -15,6 +15,7 @@ export const MAIN_NAV_ITEMS: NavItem[] = [
   { href: "/venue", label: "Venue", description: "Venue details" },
   { href: "/menu", label: "Menu", description: "Catering menu for the day" },
   { href: "/itinerary", label: "Itinerary", description: "Day-of schedule & timings" },
+  { href: "/decorations", label: "Decorations", description: "Nested lists, notes & photos" },
   { href: "/share", label: "Share", description: "Sync with partner & backup" },
 ];
 

@@ -18,12 +18,15 @@ import type {
   WeddingPlan,
   WeddingTask,
   SeatingLayoutType,
+  SeatingRoom,
   SeatingTable,
   SeatAssignment,
   CateringMenu,
   MenuItem,
   MenuCourse,
   ItineraryEvent,
+  DecorationItem,
+  DecorationImage,
 } from "../types";
 
 function touchPlan(planId: string): void {
@@ -455,17 +458,108 @@ export const taskRepo = {
 };
 
 export const seatingRepo = {
+  async listRooms(planId: string): Promise<SeatingRoom[]> {
+    await ensureDbReady();
+    const rooms = await db.seatingRooms.where("plan_id").equals(planId).sortBy("sort_order");
+    return rooms.filter((room) => room.layout_type === "reception");
+  },
+
+  async ensureDefaultRoom(planId: string): Promise<SeatingRoom[]> {
+    await ensureDbReady();
+    let rooms = await this.listRooms(planId);
+    if (rooms.length > 0) return rooms;
+
+    // Attach any orphan reception tables (e.g. old backup without seatingRooms).
+    const receptionTables = await db.seatingTables
+      .where("plan_id")
+      .equals(planId)
+      .filter((table) => (table.layout_type ?? "reception") === "reception")
+      .toArray();
+
+    const room: SeatingRoom = {
+      id: generateId(),
+      plan_id: planId,
+      layout_type: "reception",
+      name: "Main room",
+      sort_order: 0,
+    };
+    await db.transaction("rw", db.seatingRooms, db.seatingTables, async () => {
+      await db.seatingRooms.add(room);
+      for (const table of receptionTables) {
+        if (!table.room_id) {
+          await db.seatingTables.update(table.id, { room_id: room.id });
+        }
+      }
+    });
+    touchPlan(planId);
+    return [room];
+  },
+
+  async addRoom(planId: string, name?: string): Promise<SeatingRoom> {
+    await ensureDbReady();
+    const existing = await this.listRooms(planId);
+    const nextOrder = existing.length === 0 ? 0 : Math.max(...existing.map((r) => r.sort_order)) + 1;
+    const room: SeatingRoom = {
+      id: generateId(),
+      plan_id: planId,
+      layout_type: "reception",
+      name: (name?.trim() || `Room ${existing.length + 1}`).slice(0, 80),
+      sort_order: nextOrder,
+    };
+    await db.seatingRooms.add(room);
+    touchPlan(planId);
+    return room;
+  },
+
+  async renameRoom(id: string, name: string): Promise<SeatingRoom> {
+    await ensureDbReady();
+    const existing = await db.seatingRooms.get(id);
+    if (!existing) throw new Error("Room not found");
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Room name is required");
+    const updated: SeatingRoom = { ...existing, name: trimmed.slice(0, 80) };
+    await db.seatingRooms.put(updated);
+    touchPlan(existing.plan_id);
+    return updated;
+  },
+
+  async deleteRoom(id: string): Promise<void> {
+    await ensureDbReady();
+    const existing = await db.seatingRooms.get(id);
+    if (!existing) return;
+
+    const siblings = await this.listRooms(existing.plan_id);
+    if (siblings.length <= 1) {
+      throw new Error("Keep at least one room for the reception layout.");
+    }
+
+    const tables = await db.seatingTables.where("room_id").equals(id).toArray();
+    await db.transaction("rw", db.seatingRooms, db.seatingTables, db.seatAssignments, async () => {
+      for (const table of tables) {
+        await db.seatAssignments.where("table_id").equals(table.id).delete();
+        await db.seatingTables.delete(table.id);
+      }
+      await db.seatingRooms.delete(id);
+    });
+    touchPlan(existing.plan_id);
+  },
+
   async getLayout(
     planId: string,
     layoutType: SeatingLayoutType,
-  ): Promise<{ tables: SeatingTable[]; assignments: SeatAssignment[] }> {
+    roomId?: string | null,
+  ): Promise<{
+    tables: SeatingTable[];
+    assignments: SeatAssignment[];
+    layoutAssignedGuestIds: string[];
+  }> {
     await ensureDbReady();
     const [allTables, allAssignments] = await Promise.all([
       db.seatingTables.where("plan_id").equals(planId).toArray(),
       db.seatAssignments.where("plan_id").equals(planId).toArray(),
     ]);
 
-    const tables = allTables
+    const layoutTables = allTables
       .map((table) => ({
         ...table,
         layout_type: table.layout_type ?? "reception",
@@ -478,33 +572,57 @@ export const seatingRepo = {
           layoutType !== "ceremony" || (table.seats_per_side === 0 && table.end_seats === 0),
       );
 
-    const tableIds = new Set(tables.map((table) => table.id));
-    const assignments = allAssignments
-      .map((assignment) => ({
-        ...assignment,
-        layout_type: assignment.layout_type ?? "reception",
-      }))
-      .filter(
-        (assignment) => assignment.layout_type === layoutType && tableIds.has(assignment.table_id),
-      );
+    const tables =
+      layoutType === "reception" && roomId
+        ? layoutTables.filter((table) => table.room_id === roomId)
+        : layoutTables;
 
-    return { tables, assignments };
+    const tableIds = new Set(tables.map((table) => table.id));
+    const layoutTableIds = new Set(layoutTables.map((table) => table.id));
+
+    const normalizedAssignments = allAssignments.map((assignment) => ({
+      ...assignment,
+      layout_type: assignment.layout_type ?? "reception",
+    }));
+
+    const assignments = normalizedAssignments.filter(
+      (assignment) => assignment.layout_type === layoutType && tableIds.has(assignment.table_id),
+    );
+
+    const layoutAssignedGuestIds = [
+      ...new Set(
+        normalizedAssignments
+          .filter(
+            (assignment) =>
+              assignment.layout_type === layoutType && layoutTableIds.has(assignment.table_id),
+          )
+          .map((assignment) => assignment.guest_id),
+      ),
+    ];
+
+    return { tables, assignments, layoutAssignedGuestIds };
   },
 
-  async addTable(planId: string, layoutType: SeatingLayoutType): Promise<SeatingTable> {
+  async addTable(
+    planId: string,
+    layoutType: SeatingLayoutType,
+    roomId?: string | null,
+  ): Promise<SeatingTable> {
     await ensureDbReady();
     const meta = getSeatingLayoutMeta(layoutType);
-    const existing = await db.seatingTables
-      .where("plan_id")
-      .equals(planId)
-      .filter((table) => (table.layout_type ?? "reception") === layoutType)
-      .count();
 
     if (layoutType === "ceremony") {
+      const existing = await db.seatingTables
+        .where("plan_id")
+        .equals(planId)
+        .filter((table) => (table.layout_type ?? "reception") === layoutType)
+        .count();
+
       const record: SeatingTable = {
         id: generateId(),
         plan_id: planId,
         layout_type: layoutType,
+        room_id: null,
         label: `${meta.tableLabelPrefix} ${existing + 1}`,
         x: 80 + (existing % 12) * 40,
         y: 80 + Math.floor(existing / 12) * 40,
@@ -519,6 +637,19 @@ export const seatingRepo = {
       return record;
     }
 
+    if (!roomId) {
+      throw new Error("Reception tables require a room");
+    }
+
+    const existingInRoom = await db.seatingTables
+      .where("plan_id")
+      .equals(planId)
+      .filter(
+        (table) =>
+          (table.layout_type ?? "reception") === "reception" && table.room_id === roomId,
+      )
+      .count();
+
     const seatsPerSide = 4;
     const endSeats = 0;
     const { width, height } = getTableDimensions(seatsPerSide, endSeats);
@@ -526,9 +657,10 @@ export const seatingRepo = {
       id: generateId(),
       plan_id: planId,
       layout_type: layoutType,
-      label: `${meta.tableLabelPrefix} ${existing + 1}`,
-      x: 120 + existing * 40,
-      y: 120 + existing * 30,
+      room_id: roomId,
+      label: `${meta.tableLabelPrefix} ${existingInRoom + 1}`,
+      x: 120 + existingInRoom * 40,
+      y: 120 + existingInRoom * 30,
       width,
       height,
       rotation: 0,
@@ -779,6 +911,138 @@ export const itineraryRepo = {
     await ensureDbReady();
     const existing = await db.itineraryEvents.get(id);
     await db.itineraryEvents.delete(id);
+    if (existing) touchPlan(existing.plan_id);
+  },
+};
+
+export const decorationsRepo = {
+  async listItems(planId: string): Promise<DecorationItem[]> {
+    await ensureDbReady();
+    const items = await db.decorationItems.where("plan_id").equals(planId).toArray();
+    return items.sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at));
+  },
+
+  async listImages(planId: string): Promise<DecorationImage[]> {
+    await ensureDbReady();
+    const images = await db.decorationImages.where("plan_id").equals(planId).toArray();
+    return images.sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at));
+  },
+
+  async addItem(
+    planId: string,
+    data: { title: string; parent_id?: string | null },
+  ): Promise<DecorationItem> {
+    await ensureDbReady();
+    const parentId = data.parent_id ?? null;
+    const siblings = await db.decorationItems
+      .where("plan_id")
+      .equals(planId)
+      .filter((item) => (item.parent_id ?? null) === parentId)
+      .toArray();
+    const maxOrder = siblings.reduce((max, item) => Math.max(max, item.sort_order), -1);
+
+    const record: DecorationItem = {
+      id: generateId(),
+      plan_id: planId,
+      parent_id: parentId,
+      title: data.title.trim() || "Untitled",
+      done: false,
+      notes_md: "",
+      sort_order: maxOrder + 1,
+      created_at: new Date().toISOString(),
+    };
+    await db.decorationItems.add(record);
+    touchPlan(planId);
+    return record;
+  },
+
+  async updateItem(
+    id: string,
+    data: Partial<Pick<DecorationItem, "title" | "done" | "notes_md" | "parent_id" | "sort_order">>,
+  ): Promise<DecorationItem> {
+    await ensureDbReady();
+    const existing = await db.decorationItems.get(id);
+    if (!existing) throw new Error("Decoration item not found");
+
+    const updated: DecorationItem = {
+      ...existing,
+      ...data,
+      title: data.title !== undefined ? data.title.trim() || "Untitled" : existing.title,
+      notes_md: data.notes_md !== undefined ? data.notes_md : existing.notes_md,
+    };
+    await db.decorationItems.put(updated);
+    touchPlan(existing.plan_id);
+    return updated;
+  },
+
+  async deleteItem(id: string): Promise<void> {
+    await ensureDbReady();
+    const existing = await db.decorationItems.get(id);
+    if (!existing) return;
+
+    const all = await db.decorationItems.where("plan_id").equals(existing.plan_id).toArray();
+    const toDelete = new Set<string>();
+
+    const collect = (itemId: string) => {
+      toDelete.add(itemId);
+      for (const child of all) {
+        if ((child.parent_id ?? null) === itemId) collect(child.id);
+      }
+    };
+    collect(id);
+
+    await db.transaction("rw", db.decorationItems, db.decorationImages, async () => {
+      for (const itemId of toDelete) {
+        await db.decorationImages.where("item_id").equals(itemId).delete();
+        await db.decorationItems.delete(itemId);
+      }
+    });
+    touchPlan(existing.plan_id);
+  },
+
+  async addImage(
+    planId: string,
+    itemId: string,
+    data: { data_url: string; caption?: string },
+  ): Promise<DecorationImage> {
+    await ensureDbReady();
+    const existing = await db.decorationImages.where("item_id").equals(itemId).toArray();
+    const maxOrder = existing.reduce((max, image) => Math.max(max, image.sort_order), -1);
+
+    const record: DecorationImage = {
+      id: generateId(),
+      plan_id: planId,
+      item_id: itemId,
+      data_url: data.data_url,
+      caption: data.caption?.trim() || undefined,
+      sort_order: maxOrder + 1,
+      created_at: new Date().toISOString(),
+    };
+    await db.decorationImages.add(record);
+    touchPlan(planId);
+    return record;
+  },
+
+  async updateImage(
+    id: string,
+    data: Partial<Pick<DecorationImage, "caption">>,
+  ): Promise<DecorationImage> {
+    await ensureDbReady();
+    const existing = await db.decorationImages.get(id);
+    if (!existing) throw new Error("Image not found");
+    const updated: DecorationImage = {
+      ...existing,
+      caption: data.caption !== undefined ? data.caption.trim() || undefined : existing.caption,
+    };
+    await db.decorationImages.put(updated);
+    touchPlan(existing.plan_id);
+    return updated;
+  },
+
+  async deleteImage(id: string): Promise<void> {
+    await ensureDbReady();
+    const existing = await db.decorationImages.get(id);
+    await db.decorationImages.delete(id);
     if (existing) touchPlan(existing.plan_id);
   },
 };

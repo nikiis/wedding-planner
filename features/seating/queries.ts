@@ -5,19 +5,73 @@ import { seatingRepo } from "@/lib/db/repositories";
 import { queryKeys } from "@/lib/hooks/queryKeys";
 import type { SeatingLayoutType } from "@/lib/types";
 
-export function useSeatingLayout(planId: string | undefined, layoutType: SeatingLayoutType) {
+export function useSeatingRooms(planId: string | undefined) {
   return useQuery({
-    queryKey: queryKeys.seating(planId ?? "", layoutType),
-    queryFn: () => seatingRepo.getLayout(planId!, layoutType),
+    queryKey: queryKeys.seatingRooms(planId ?? ""),
+    queryFn: () => seatingRepo.ensureDefaultRoom(planId!),
     enabled: !!planId,
+  });
+}
+
+export function useSeatingLayout(
+  planId: string | undefined,
+  layoutType: SeatingLayoutType,
+  roomId?: string | null,
+) {
+  return useQuery({
+    queryKey: queryKeys.seating(planId ?? "", layoutType, roomId),
+    queryFn: () => seatingRepo.getLayout(planId!, layoutType, roomId),
+    enabled: !!planId && (layoutType !== "reception" || !!roomId),
+  });
+}
+
+export function useAddSeatingRoom() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ planId, name }: { planId: string; name?: string }) =>
+      seatingRepo.addRoom(planId, name),
+    onSuccess: (_, { planId }) => {
+      qc.invalidateQueries({ queryKey: queryKeys.seatingRooms(planId) });
+      qc.invalidateQueries({ queryKey: queryKeys.seatingAll(planId) });
+    },
+  });
+}
+
+export function useRenameSeatingRoom() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ planId, id, name }: { planId: string; id: string; name: string }) =>
+      seatingRepo.renameRoom(id, name),
+    onSuccess: (_, { planId }) => {
+      qc.invalidateQueries({ queryKey: queryKeys.seatingRooms(planId) });
+      qc.invalidateQueries({ queryKey: queryKeys.seatingAll(planId) });
+    },
+  });
+}
+
+export function useDeleteSeatingRoom() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ planId, id }: { planId: string; id: string }) => seatingRepo.deleteRoom(id),
+    onSuccess: (_, { planId }) => {
+      qc.invalidateQueries({ queryKey: queryKeys.seatingRooms(planId) });
+      qc.invalidateQueries({ queryKey: queryKeys.seatingAll(planId) });
+    },
   });
 }
 
 export function useAddSeatingTable() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ planId, layoutType }: { planId: string; layoutType: SeatingLayoutType }) =>
-      seatingRepo.addTable(planId, layoutType),
+    mutationFn: ({
+      planId,
+      layoutType,
+      roomId,
+    }: {
+      planId: string;
+      layoutType: SeatingLayoutType;
+      roomId?: string | null;
+    }) => seatingRepo.addTable(planId, layoutType, roomId),
     onSuccess: (_, { planId }) => qc.invalidateQueries({ queryKey: queryKeys.seatingAll(planId) }),
   });
 }

@@ -10,7 +10,7 @@ export const SEATING_LAYOUTS: Array<{
   {
     type: "reception",
     label: "Reception / meal",
-    description: "Plan where guests sit for the meal.",
+    description: "Plan where guests sit for the meal. Use rooms for separate spaces (e.g. barn and marquee).",
     addTableLabel: "Add rectangular table",
     tableLabelPrefix: "Table",
   },

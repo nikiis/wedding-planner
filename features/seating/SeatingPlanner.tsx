@@ -30,9 +30,11 @@ const CeremonySeatingCanvas = dynamic(() => import("@/features/seating/CeremonyS
 interface SeatingPlannerProps {
   planId: string;
   layoutType: SeatingLayoutType;
+  /** Required for reception layouts — scopes tables to one room. */
+  roomId?: string | null;
 }
 
-export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerProps) {
+export default function SeatingPlanner({ planId, layoutType, roomId = null }: SeatingPlannerProps) {
   const isCeremony = layoutType === "ceremony";
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 560 });
@@ -42,7 +44,7 @@ export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerPro
 
   const layoutMeta = getSeatingLayoutMeta(layoutType);
 
-  const { data: layout, isLoading } = useSeatingLayout(planId, layoutType);
+  const { data: layout, isLoading } = useSeatingLayout(planId, layoutType, roomId);
   const { data: guests = [] } = useGuests(planId);
   const addTable = useAddSeatingTable();
   const updateTable = useUpdateSeatingTable();
@@ -57,8 +59,8 @@ export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerPro
   const guestsById = useMemo(() => new Map(guests.map((guest) => [guest.id, guest])), [guests]);
 
   const assignedGuestIds = useMemo(
-    () => new Set(assignments.map((assignment) => assignment.guest_id)),
-    [assignments],
+    () => new Set(layout?.layoutAssignedGuestIds ?? assignments.map((a) => a.guest_id)),
+    [layout?.layoutAssignedGuestIds, assignments],
   );
 
   const unassignedGuests = useMemo(
@@ -217,7 +219,7 @@ export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerPro
     <div className="rounded-lg border border-stone-200 p-4">
       <h3 className="font-medium text-stone-900">Unassigned guests</h3>
       <p className="mt-1 text-sm text-stone-500">
-        Full-day guests only. Select a seat, then click a guest — or pick from the seat dropdown.
+        Full-day guests only. Guests seated in another room count as assigned. Select a seat, then click a guest — or pick from the seat dropdown.
       </p>
       <ul className="mt-3 max-h-64 space-y-1 overflow-y-auto">
         {unassignedGuests.length === 0 ? (
@@ -251,7 +253,7 @@ export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerPro
             <Button
               type="button"
               className="mt-3 w-full"
-              onClick={() => addTable.mutate({ planId, layoutType })}
+              onClick={() => addTable.mutate({ planId, layoutType, roomId })}
               disabled={addTable.isPending}
             >
               {layoutMeta.addTableLabel}
@@ -305,7 +307,7 @@ export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerPro
                 description="Add individual seats and drag them into rows facing the altar."
                 action={
                   <Button
-                    onClick={() => addTable.mutate({ planId, layoutType })}
+                    onClick={() => addTable.mutate({ planId, layoutType, roomId })}
                     disabled={addTable.isPending}
                   >
                     Add first seat
@@ -341,7 +343,7 @@ export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerPro
           <Button
             type="button"
             className="mt-3 w-full"
-            onClick={() => addTable.mutate({ planId, layoutType })}
+            onClick={() => addTable.mutate({ planId, layoutType, roomId })}
             disabled={addTable.isPending}
           >
             {layoutMeta.addTableLabel}
@@ -471,7 +473,7 @@ export default function SeatingPlanner({ planId, layoutType }: SeatingPlannerPro
               description="Add a rectangular table to start building your floor plan."
               action={
                 <Button
-                  onClick={() => addTable.mutate({ planId, layoutType })}
+                  onClick={() => addTable.mutate({ planId, layoutType, roomId })}
                   disabled={addTable.isPending}
                 >
                   Add first table

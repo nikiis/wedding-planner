@@ -12,11 +12,14 @@ import type {
   ItineraryEvent,
   SeatAssignment,
   SeatingLayoutType,
+  SeatingRoom,
   SeatingTable,
   VenuePreference,
   WeddingDate,
   WeddingPlan,
   WeddingTask,
+  DecorationItem,
+  DecorationImage,
 } from "../types";
 
 export class WeddingPlannerDB extends Dexie {
@@ -28,11 +31,14 @@ export class WeddingPlannerDB extends Dexie {
   venuePreferences!: EntityTable<VenuePreference, "id">;
   tasks!: EntityTable<WeddingTask, "id">;
   bridesmaids!: EntityTable<Bridesmaid, "id">;
+  seatingRooms!: EntityTable<SeatingRoom, "id">;
   seatingTables!: EntityTable<SeatingTable, "id">;
   seatAssignments!: EntityTable<SeatAssignment, "id">;
   cateringMenus!: EntityTable<CateringMenu, "id">;
   menuItems!: EntityTable<MenuItem, "id">;
   itineraryEvents!: EntityTable<ItineraryEvent, "id">;
+  decorationItems!: EntityTable<DecorationItem, "id">;
+  decorationImages!: EntityTable<DecorationImage, "id">;
 
   constructor() {
     super("WeddingPlannerDB");
@@ -316,6 +322,70 @@ export class WeddingPlannerDB extends Dexie {
       cateringMenus: "id, plan_id",
       menuItems: "id, plan_id, course, sort_order",
       itineraryEvents: "id, plan_id, start_time, sort_order",
+    });
+
+    this.version(14)
+      .stores({
+        plans: "id",
+        weddingDates: "id, plan_id",
+        budgets: "id, plan_id",
+        budgetLineItems: "id, plan_id, sort_order",
+        guests: "id, plan_id, name",
+        venuePreferences: "id, plan_id",
+        tasks: "id, plan_id, status, sort_order",
+        bridesmaids: "id, plan_id, guest_id, sort_order",
+        seatingRooms: "id, plan_id, layout_type, sort_order",
+        seatingTables: "id, plan_id, layout_type, room_id",
+        seatAssignments: "id, plan_id, table_id, guest_id, layout_type",
+        cateringMenus: "id, plan_id",
+        menuItems: "id, plan_id, course, sort_order",
+        itineraryEvents: "id, plan_id, start_time, sort_order",
+      })
+      .upgrade(async (tx) => {
+        const plans = await tx.table("plans").toArray();
+        const tables = await tx.table("seatingTables").toArray();
+        const roomsTable = tx.table("seatingRooms");
+
+        for (const plan of plans) {
+          const receptionTables = tables.filter(
+            (table) => (table.layout_type ?? "reception") === "reception",
+          );
+          const planReception = receptionTables.filter((table) => table.plan_id === plan.id);
+          if (planReception.length === 0) continue;
+
+          const roomId = generateId();
+          await roomsTable.add({
+            id: roomId,
+            plan_id: plan.id,
+            layout_type: "reception",
+            name: "Main room",
+            sort_order: 0,
+          });
+
+          for (const table of planReception) {
+            if (table.room_id) continue;
+            await tx.table("seatingTables").update(table.id, { room_id: roomId });
+          }
+        }
+      });
+
+    this.version(15).stores({
+      plans: "id",
+      weddingDates: "id, plan_id",
+      budgets: "id, plan_id",
+      budgetLineItems: "id, plan_id, sort_order",
+      guests: "id, plan_id, name",
+      venuePreferences: "id, plan_id",
+      tasks: "id, plan_id, status, sort_order",
+      bridesmaids: "id, plan_id, guest_id, sort_order",
+      seatingRooms: "id, plan_id, layout_type, sort_order",
+      seatingTables: "id, plan_id, layout_type, room_id",
+      seatAssignments: "id, plan_id, table_id, guest_id, layout_type",
+      cateringMenus: "id, plan_id",
+      menuItems: "id, plan_id, course, sort_order",
+      itineraryEvents: "id, plan_id, start_time, sort_order",
+      decorationItems: "id, plan_id, parent_id, sort_order",
+      decorationImages: "id, plan_id, item_id, sort_order",
     });
   }
 }
